@@ -9,7 +9,8 @@ import assert from "node:assert/strict";
 //
 // No live SMTP: nodemailer transports are duck-typed (any object with
 // sendMail), so a plain stub object exercises the full sendOne contract.
-const { sendOne, verifyTransport, throttle } = await import("./send");
+const { sendOne, verifyTransport, throttle, isTemporarySmtpFailure, isTemporarySmtpMessage } =
+  await import("./send");
 
 // A stub transport whose sendMail resolves — the success path.
 function okTransport(messageId: string) {
@@ -101,4 +102,36 @@ test("throttle(0) resolves immediately (no delay configured)", async () => {
   const start = Date.now();
   await throttle(0);
   assert.ok(Date.now() - start < 20);
+});
+
+test("a 4xx reply is a temporary failure; 5xx and transport errors are not", async () => {
+  const limit =
+    "Mail command failed: 450 4.7.1 <contact@example.fr>: Sender address rejected: sorry, max 120 mails per sender 1h";
+  const res = await sendOne({
+    transport: {
+      async sendMail() {
+        throw Object.assign(new Error(limit), { responseCode: 450 });
+      },
+    },
+    from: "a@example.com",
+    to: "b@example.com",
+    subject: "s",
+    body: "b",
+  });
+  assert.equal(res.ok, false);
+  if (!res.ok) {
+    assert.equal(res.error.responseCode, 450, "the SMTP reply code is surfaced");
+    assert.equal(isTemporarySmtpFailure(res.error), true);
+  }
+  assert.equal(isTemporarySmtpFailure({ message: "x", responseCode: 421 }), true);
+  assert.equal(isTemporarySmtpFailure({ message: "x", responseCode: 550 }), false);
+  assert.equal(isTemporarySmtpFailure({ message: "connect ECONNREFUSED 1.2.3.4:587" }), false);
+
+  // Stored messages (no code) are classified from the text.
+  assert.equal(isTemporarySmtpMessage(limit), true);
+  assert.equal(isTemporarySmtpMessage("Can't send mail - all recipients were rejected: 451 4.3.0 try later"), true);
+  assert.equal(isTemporarySmtpMessage("Mail command failed: 550 5.1.1 user unknown"), false);
+  assert.equal(isTemporarySmtpMessage("interrupted: delivery status unknown"), false);
+  assert.equal(isTemporarySmtpMessage("rejected: attachment missing"), false);
+  assert.equal(isTemporarySmtpMessage(null), false);
 });

@@ -8,7 +8,9 @@
  * proof that THIS caller won the claim — there is deliberately NO SELECT-then-
  * UPDATE path (that TOCTOU race would let two workers claim the same campaign).
  *
- * The subquery selects the next claimable campaign — a `queued` one, OR a
+ * The subquery selects the next claimable campaign — a `queued` one whose
+ * `resume_at` (set when an SMTP server temporarily refused a message) is unset or
+ * past, OR a
  * `running` one whose `lease_expires_at` has passed (a crashed worker's campaign,
  * the stalled-reclaim branch, T-06-03) — oldest `created_at` first (FIFO). On a
  * reclaim `started_at` is preserved via COALESCE so the original start time
@@ -42,10 +44,12 @@ const CLAIM_SQL = `
      SET status = 'running',
          lease_expires_at = unixepoch() + @leaseSec,
          worker_id = @workerId,
-         started_at = COALESCE(started_at, unixepoch())
+         started_at = COALESCE(started_at, unixepoch()),
+         resume_at = NULL,
+         pause_reason = NULL
    WHERE id = (
      SELECT id FROM campaigns
-      WHERE status = 'queued'
+      WHERE (status = 'queued' AND (resume_at IS NULL OR resume_at <= unixepoch()))
          OR (status = 'running' AND lease_expires_at < unixepoch())
       ORDER BY created_at
       LIMIT 1

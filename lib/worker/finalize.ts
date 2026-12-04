@@ -50,6 +50,37 @@ export function markCompleted(campaignId: number, workerId: string): number {
 }
 
 /**
+ * Pause a campaign after the SMTP server TEMPORARILY refused a message (a 4xx
+ * reply, such as an hourly sending limit). The campaign goes back to `queued`
+ * with `resume_at = now + backoffSec`, so no worker claims it before then; the
+ * lease is released and `pause_reason` keeps the server's reply for the UI. The
+ * refused row is already back to `pending`, so the resumed run retries it first.
+ *
+ * OWNERSHIP FENCE (CR-01): gated on `worker_id = ?` like the terminal writes, so a
+ * user Stop (which clears worker_id) is never overwritten. Returns rows written.
+ */
+export function markPaused(
+  campaignId: number,
+  workerId: string,
+  backoffSec: number,
+  reason: string,
+): number {
+  const done = db
+    .update(campaigns)
+    .set({
+      status: "queued",
+      resume_at: sql`unixepoch() + ${backoffSec}`,
+      pause_reason: reason,
+      worker_id: null,
+      lease_expires_at: null,
+    })
+    .where(and(eq(campaigns.id, campaignId), eq(campaigns.worker_id, workerId)))
+    .returning({ id: campaigns.id })
+    .all();
+  return done.length;
+}
+
+/**
  * Mark a whole-campaign abort `failed`: stamp `finished_at`, release the lease.
  * `reason` is surfaced via the worker's log (no campaign-level error column in the
  * v1 schema). Reserved for pre-send failures (verify/decrypt/config/materialize),

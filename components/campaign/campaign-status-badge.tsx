@@ -1,4 +1,11 @@
-import { CheckCircle2, CircleStop, Clock, Loader2, XCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  CircleStop,
+  Clock,
+  Loader2,
+  PauseCircle,
+  XCircle,
+} from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 
@@ -12,13 +19,30 @@ import { Badge } from "@/components/ui/badge";
  *   completed → "Completed" · secondary · CheckCircle2     (text-success)
  *   failed    → "Failed"    · destructive · XCircle        (whole-campaign abort)
  *   stopped   → "Stopped"   · secondary · CircleStop       (the user stopped it)
+ *   queued + `paused` → "Paused" · secondary · PauseCircle (waiting out a
+ *                       temporary SMTP refusal, e.g. an hourly sending limit)
  *
  * A completed campaign that had some per-recipient failures is STILL "Completed"
  * (success-toned) — the muted "{failed} failed" note is rendered separately by the
  * caller, never folded into this badge. `draft` (never surfaced here) falls back to
  * the queued treatment defensively.
  */
-export function CampaignStatusBadge({ status }: { status: string }) {
+export function CampaignStatusBadge({
+  status,
+  paused = false,
+}: {
+  status: string;
+  /** True when a queued campaign waits for `resume_at` after an SMTP refusal. */
+  paused?: boolean;
+}) {
+  if (status === "queued" && paused) {
+    return (
+      <Badge variant="secondary">
+        <PauseCircle />
+        Paused
+      </Badge>
+    );
+  }
   switch (status) {
     case "running":
       return (

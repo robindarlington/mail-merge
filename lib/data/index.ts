@@ -61,6 +61,7 @@ export {
   countActiveCampaignsForRecipientSet,
   deleteCampaignForUser,
   stopCampaignForUser,
+  requeueUnsentForUser,
   listCampaignsForUser,
   getSendRecordsForCampaign,
   getCampaignProgressRow,

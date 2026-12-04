@@ -23,6 +23,8 @@ export {
   verifyTransport,
   sendOne,
   throttle,
+  isTemporarySmtpFailure,
+  isTemporarySmtpMessage,
   DEFAULT_DELAY_MS,
 } from "./send";
 export type {

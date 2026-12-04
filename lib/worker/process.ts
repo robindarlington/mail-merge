@@ -46,6 +46,7 @@ import {
   verifyTransport,
   sendOne,
   throttle,
+  isTemporarySmtpFailure,
   type MailTransport,
 } from "@/lib/core";
 
@@ -55,6 +56,15 @@ import {
  * fenced terminal failure, never a throw that aborts the batch (poison-pill rule).
  */
 const ATTACHMENT_MISSING_ERROR = "rejected: attachment missing";
+
+/**
+ * How many times one row may meet a TEMPORARY (4xx) rejection before it is failed
+ * for good. Each temporary rejection pauses the whole campaign (see runCampaign),
+ * so with the default 15-minute backoff this allows about 2 hours — longer than a
+ * typical hourly sending limit — while a recipient that keeps answering 4xx
+ * cannot hold the campaign forever.
+ */
+export const MAX_TEMPORARY_ATTEMPTS = 8;
 
 /**
  * SMTP dial timeouts for the worker's transport (CR-01). Every phase is capped
@@ -90,7 +100,15 @@ export interface RunCampaignOptions {
 
 /** The result of a run: per-row outcome counts, or a whole-campaign abort. */
 export type RunCampaignResult =
-  | { ok: true; sent: number; failed: number; stopped?: boolean }
+  | {
+      ok: true;
+      sent: number;
+      failed: number;
+      stopped?: boolean;
+      /** Set when the SMTP server temporarily refused a message (4xx). The row is
+       *  back to `pending`; the caller pauses the campaign and retries later. */
+      paused?: { reason: string };
+    }
   | { ok: false; reason: string };
 
 /**
@@ -269,6 +287,8 @@ export async function runCampaign(
               status: "sent",
               message_id: res.messageId,
               sent_at: sql`(unixepoch())`,
+              // Clear a temporary reply kept from an earlier paused attempt.
+              error: null,
             })
             .where(
               and(
@@ -286,6 +306,29 @@ export async function runCampaign(
           return true;
         });
         if (written) sent++;
+      } else if (
+        isTemporarySmtpFailure(res.error) &&
+        rec.attempts + 1 < MAX_TEMPORARY_ATTEMPTS
+      ) {
+        // TEMPORARY rejection (4xx — e.g. "max 120 mails per sender 1h"). Every
+        // later row would get the same answer, so failing them all would waste
+        // the list. Put this row back to `pending` (fenced on 'sending', attempt
+        // counted, last reply kept) and end the run; the caller pauses the
+        // campaign and the worker resumes it after a backoff.
+        db.update(send_records)
+          .set({
+            status: "pending",
+            error: res.error.message,
+            attempts: sql`${send_records.attempts} + 1`,
+          })
+          .where(
+            and(
+              eq(send_records.id, rec.id),
+              eq(send_records.status, "sending"),
+            ),
+          )
+          .run();
+        return { ok: true, sent, failed, paused: { reason: res.error.message } };
       } else {
         // Store the message STRING only — never a raw Error object (D-06).
         const written = db.transaction((tx) => {

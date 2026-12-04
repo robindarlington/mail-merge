@@ -32,6 +32,7 @@
 import { and, asc, desc, eq, gt, inArray, not, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
+import { isTemporarySmtpMessage } from "@/lib/core";
 import {
   attachments,
   campaigns,
@@ -126,6 +127,84 @@ export function stopCampaignForUser(userId: string, id: number) {
     )
     .returning({ id: campaigns.id })
     .all();
+}
+
+/** Statuses a campaign can be resumed from with {@link requeueUnsentForUser}. */
+const RESUMABLE_CAMPAIGN_STATUSES = ["completed", "failed", "stopped"] as const;
+
+/**
+ * Resume a finished, failed, or stopped campaign for the recipients who did NOT
+ * get the email. In one transaction, owner-scoped:
+ *  - rows that failed with a TEMPORARY SMTP reply (4xx, e.g. an hourly sending
+ *    limit) go back to `pending`, and failed_count drops by that number;
+ *  - rows still `pending` (a stopped send) stay pending;
+ *  - the campaign goes back to `queued` (finished_at/resume_at/pause_reason
+ *    cleared) so the worker sends exactly those pending rows.
+ * Rows that were `sent`, failed permanently (5xx), were interrupted (delivery
+ * unknown), or lacked their attachment are NEVER touched — nobody gets the email
+ * twice. Returns how many rows will be sent, or `undefined` when the campaign is
+ * not owned / not resumable / has nothing left to send (nothing changes then).
+ */
+export function requeueUnsentForUser(
+  userId: string,
+  id: number,
+): number | undefined {
+  return db.transaction((tx) => {
+    const campaign = tx
+      .select({ status: campaigns.status })
+      .from(campaigns)
+      .where(and(eq(campaigns.id, id), eq(campaigns.userId, userId)))
+      .get();
+    if (
+      !campaign ||
+      !(RESUMABLE_CAMPAIGN_STATUSES as readonly string[]).includes(campaign.status)
+    ) {
+      return undefined;
+    }
+
+    const failed = tx
+      .select({ id: send_records.id, error: send_records.error })
+      .from(send_records)
+      .where(and(eq(send_records.campaign_id, id), eq(send_records.status, "failed")))
+      .all();
+    const retryIds = failed
+      .filter((row) => isTemporarySmtpMessage(row.error))
+      .map((row) => row.id);
+
+    const [{ n: pendingBefore }] = tx
+      .select({ n: sql<number>`count(*)` })
+      .from(send_records)
+      .where(and(eq(send_records.campaign_id, id), eq(send_records.status, "pending")))
+      .all();
+
+    const toSend = pendingBefore + retryIds.length;
+    if (toSend === 0) return undefined;
+
+    if (retryIds.length > 0) {
+      tx.update(send_records)
+        .set({ status: "pending" })
+        .where(
+          and(
+            inArray(send_records.id, retryIds),
+            eq(send_records.status, "failed"),
+          ),
+        )
+        .run();
+    }
+    tx.update(campaigns)
+      .set({
+        status: "queued",
+        failed_count: sql`${campaigns.failed_count} - ${retryIds.length}`,
+        finished_at: null,
+        resume_at: null,
+        pause_reason: null,
+        worker_id: null,
+        lease_expires_at: null,
+      })
+      .where(eq(campaigns.id, id))
+      .run();
+    return toSend;
+  });
 }
 
 /** The campaign statuses that mean "committed to a real send" — the window during
@@ -305,5 +384,7 @@ export async function getCampaignProgressRow(userId: string, campaignId: number)
     sent_count: campaign.sent_count,
     failed_count: campaign.failed_count,
     current: sending?.to_addr ?? null,
+    resume_at: campaign.resume_at,
+    pause_reason: campaign.pause_reason,
   };
 }

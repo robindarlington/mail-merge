@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Clock, Loader2 } from "lucide-react";
+import { Clock, Loader2, PauseCircle } from "lucide-react";
 
 import { getCampaignProgress, type ProgressData } from "@/lib/campaign/actions";
 import { Progress } from "@/components/ui/progress";
@@ -32,6 +32,14 @@ import { StopCampaignButton } from "@/components/campaign/stop-campaign-button";
  */
 
 const POLL_INTERVAL_MS = 2000;
+
+/** Local clock time for a unixepoch-seconds timestamp, e.g. "21:15". */
+function formatTime(unixSeconds: number): string {
+  return new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(new Date(unixSeconds * 1000));
+}
 const TERMINAL = new Set(["completed", "failed", "stopped"]);
 
 export function ProgressPanel({
@@ -97,14 +105,33 @@ export function ProgressPanel({
   const remaining = progress?.remaining ?? 0;
   const current = progress?.current ?? null;
   const isTerminal = TERMINAL.has(status);
+  const resumeAt = progress?.resumeAt ?? null;
+  const isPaused = status === "queued" && resumeAt !== null;
   const percent = total > 0 ? Math.round(((sent + failed) / total) * 100) : 0;
 
   return (
     <div className="flex flex-col gap-4 rounded-lg border p-6">
+      {/* Paused after a temporary SMTP refusal (e.g. an hourly sending limit). */}
+      {isPaused ? (
+        <div className="flex flex-col gap-1 text-sm">
+          <div className="flex items-start gap-2">
+            <PauseCircle className="mt-0.5 size-4 shrink-0" />
+            <span>
+              {`Paused — your SMTP server is refusing messages for now, often because of an hourly sending limit. Sending resumes automatically around ${formatTime(resumeAt)}. Nothing has been marked failed.`}
+            </span>
+          </div>
+          {progress?.pauseReason ? (
+            <p className="pl-6 text-xs text-muted-foreground break-words">
+              Server reply: {progress.pauseReason}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Header / bar: determinate once records materialize, queued otherwise. */}
       {total > 0 ? (
         <div className="flex flex-col gap-2">
-          {!isTerminal ? (
+          {!isTerminal && !isPaused ? (
             <div className="flex items-center gap-2 text-sm">
               <Loader2 className="size-4 shrink-0 animate-spin" />
               <span>Sending…</span>

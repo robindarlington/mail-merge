@@ -60,9 +60,8 @@ const { tick } = await import("./loop");
 const { createRecipientSet } = await import("@/lib/data");
 const { createTemplate } = await import("@/lib/data");
 const { createSmtpConfig } = await import("@/lib/data");
-const { createDraftCampaign, enqueueCampaign, stopCampaignForUser } = await import(
-  "@/lib/data"
-);
+const { createDraftCampaign, enqueueCampaign, stopCampaignForUser, requeueUnsentForUser } =
+  await import("@/lib/data");
 const { encrypt } = await import("@/lib/crypto");
 const { migrate } = await import("drizzle-orm/better-sqlite3/migrator");
 const { eq } = await import("drizzle-orm");
@@ -334,6 +333,174 @@ test("stopCampaignForUser refuses a finished campaign and another tenant's campa
   assert.equal((await campaignRow(id))!.status, "completed");
   assert.equal(stopCampaignForUser(USER, id).length, 0, "a completed campaign cannot be stopped");
   assert.equal((await campaignRow(id))!.status, "completed");
+});
+
+const RATE_LIMIT_REPLY =
+  "Mail command failed: 450 4.7.1 <noreply@example.com>: Sender address rejected: sorry, max 120 mails per sender 1h";
+
+/** A transport that accepts `okCount` messages, then answers every send with a
+ *  temporary 450 rate-limit reply (or a permanent 550 when `permanent`). */
+function limitedTransport(okCount: number, permanent = false) {
+  const calls = { send: 0 };
+  const transport = {
+    calls,
+    async verify() {
+      return true;
+    },
+    async sendMail() {
+      calls.send++;
+      if (calls.send > okCount) {
+        throw permanent
+          ? Object.assign(new Error("Mail command failed: 550 5.1.1 user unknown"), { responseCode: 550 })
+          : Object.assign(new Error(RATE_LIMIT_REPLY), { responseCode: 450 });
+      }
+      return { messageId: `m${calls.send}` };
+    },
+  };
+  return transport as typeof transport & MailTransport;
+}
+
+/** Move a paused campaign's resume time into the past so it is claimable now. */
+function expirePause(campaignId: number) {
+  connection.prepare("UPDATE campaigns SET resume_at = unixepoch() - 1 WHERE id = ?").run(campaignId);
+}
+
+test("a temporary 4xx refusal pauses the campaign instead of failing every remaining row", async () => {
+  const id = await queuedCampaign();
+  const transport = limitedTransport(1);
+
+  const result = await tick({
+    workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: transport, pauseBackoffSec: 900,
+  });
+  assert.equal(result.claimed && result.outcome, "paused");
+  assert.equal(transport.calls.send, 2, "one delivery, then one refused attempt — no more");
+
+  const camp = await campaignRow(id);
+  assert.equal(camp!.status, "queued");
+  assert.equal(camp!.failed_count, 0, "nothing is marked failed");
+  assert.equal(camp!.sent_count, 1);
+  assert.equal(camp!.worker_id, null);
+  assert.ok(camp!.resume_at! > Math.floor(Date.now() / 1000) + 800, "resume_at is ~15 min out");
+  assert.equal(camp!.pause_reason, RATE_LIMIT_REPLY);
+
+  const rows = await recordsFor(id);
+  assert.equal(rows.filter((r) => r.status === "sent").length, 1);
+  assert.equal(rows.filter((r) => r.status === "pending").length, ADDRS.length - 1);
+  const refused = rows.find((r) => r.status === "pending" && r.attempts === 1);
+  assert.ok(refused, "the refused row is pending with its attempt counted");
+
+  // Not claimable before resume_at.
+  const early = await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: transport });
+  assert.equal(early.claimed, false);
+
+  // After resume_at, the worker resumes and sends the rest (limit lifted).
+  expirePause(id);
+  const ok = limitedTransport(100);
+  const resumed = await tick({ workerId: "w2", leaseSec: 300, delayMs: 0, transportOverride: ok });
+  assert.equal(resumed.claimed && resumed.outcome, "completed");
+  assert.equal(ok.calls.send, ADDRS.length - 1, "only the unsent rows are sent — no double-send");
+
+  const done = await campaignRow(id);
+  assert.equal(done!.status, "completed");
+  assert.equal(done!.sent_count, ADDRS.length);
+  assert.equal(done!.failed_count, 0);
+  assert.equal(done!.resume_at, null);
+  assert.equal(done!.pause_reason, null);
+  const finalRows = await recordsFor(id);
+  assert.ok(finalRows.every((r) => r.status === "sent" && r.error === null), "the old 450 text is cleared on success");
+});
+
+test("a row refused temporarily MAX_TEMPORARY_ATTEMPTS times is failed so the campaign moves on", async () => {
+  const id = await queuedCampaign();
+  const { MAX_TEMPORARY_ATTEMPTS } = await import("@/lib/worker/process");
+  for (let i = 1; i < MAX_TEMPORARY_ATTEMPTS; i++) {
+    const r = await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: limitedTransport(0) });
+    assert.equal(r.claimed && r.outcome, "paused", `attempt ${i} pauses`);
+    expirePause(id);
+  }
+  // The last allowed attempt fails the head row; the next row is refused and pauses.
+  const last = await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: limitedTransport(0) });
+  assert.equal(last.claimed && last.outcome, "paused");
+  const rows = await recordsFor(id);
+  assert.equal(rows[0].status, "failed");
+  assert.equal(rows[0].error, RATE_LIMIT_REPLY);
+  assert.equal((await campaignRow(id))!.failed_count, 1);
+});
+
+test("a permanent 5xx refusal still fails only that row and the run continues", async () => {
+  const id = await queuedCampaign();
+  const result = await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: limitedTransport(1, true) });
+  assert.equal(result.claimed && result.outcome, "completed");
+  const camp = await campaignRow(id);
+  assert.equal(camp!.sent_count, 1);
+  assert.equal(camp!.failed_count, ADDRS.length - 1);
+});
+
+/** Run a campaign to completion, then force its 3 rows into the given states. */
+async function finishedCampaignWith(
+  states: { status: string; error: string | null }[],
+): Promise<number> {
+  const id = await queuedCampaign();
+  await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: limitedTransport(100) });
+  const rows = await recordsFor(id);
+  const set = connection.prepare("UPDATE send_records SET status=?, error=? WHERE id=?");
+  states.forEach((st, i) => set.run(st.status, st.error, rows[i].id));
+  const sent = states.filter((st) => st.status === "sent").length;
+  const failed = states.filter((st) => st.status === "failed").length;
+  connection
+    .prepare("UPDATE campaigns SET status='stopped', sent_count=?, failed_count=? WHERE id=?")
+    .run(sent, failed, id);
+  return id;
+}
+
+test("resume: requeueUnsentForUser re-sends temporary failures and unsent rows, never sent/5xx/interrupted rows", async () => {
+  const SENT = { status: "sent", error: null };
+  const TEMP = { status: "failed", error: RATE_LIMIT_REPLY };
+  const PERM = { status: "failed", error: "Mail command failed: 550 5.1.1 user unknown" };
+  const INTERRUPTED = { status: "failed", error: "interrupted: delivery status unknown" };
+  const PENDING = { status: "pending", error: null };
+
+  for (const states of [
+    [SENT, TEMP, PERM],
+    [INTERRUPTED, PENDING, TEMP],
+  ]) {
+    const id = await finishedCampaignWith(states);
+    const expected = states.filter((st) => st === TEMP || st === PENDING).length;
+
+    assert.equal(requeueUnsentForUser("user_someone_else", id), undefined, "cross-tenant resume is refused");
+    assert.equal(requeueUnsentForUser(USER, id), expected);
+    const camp = await campaignRow(id);
+    assert.equal(camp!.status, "queued");
+    assert.equal(camp!.finished_at, null);
+    assert.equal(
+      camp!.failed_count,
+      states.filter((st) => st === PERM || st === INTERRUPTED).length,
+      "only the reset temporary failures leave failed_count",
+    );
+
+    const transport = limitedTransport(100);
+    const r = await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: transport });
+    assert.equal(r.claimed && r.outcome, "completed");
+    assert.equal(transport.calls.send, expected, "exactly the unsent rows are sent");
+    const after = await recordsFor(id);
+    states.forEach((st, i) => {
+      if (st === PERM || st === INTERRUPTED) {
+        assert.equal(after[i].status, "failed", "permanent / interrupted rows are never retried");
+      } else {
+        assert.equal(after[i].status, "sent");
+      }
+    });
+
+    // Nothing left to send → refused, nothing changes.
+    assert.equal(requeueUnsentForUser(USER, id), undefined);
+    assert.equal((await campaignRow(id))!.status, "completed");
+  }
+});
+
+test("requeueUnsentForUser refuses an active campaign", async () => {
+  const id = await queuedCampaign();
+  assert.equal(requeueUnsentForUser(USER, id), undefined);
+  assert.equal((await campaignRow(id))!.status, "queued");
 });
 
 test("a materialize failure marks the campaign failed — no infinite reclaim loop (CR-02)", async () => {
