@@ -2,7 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutDashboard, PenLine, Send, Settings, Users } from "lucide-react";
+import {
+  FileText,
+  LayoutDashboard,
+  PenLine,
+  Send,
+  Settings,
+  Users,
+} from "lucide-react";
 
 import {
   Sidebar,
@@ -18,7 +25,7 @@ import {
 /**
  * Left-hand nav for the authenticated app shell (D-11).
  *
- * Active slots — Dashboard, Lists, Compose, Campaigns, and SMTP Settings. The
+ * Active slots — Dashboard, Lists, Compose, Templates, Campaigns, and SMTP Settings. The
  * active item is detected from the current pathname and rendered with the sidebar
  * accent indicator (the `isActive` prop drives shadcn's data-active accent styling,
  * the only accent use permitted for nav per the UI-SPEC Color contract). The
@@ -30,6 +37,7 @@ const NAV_ITEMS = [
   { title: "Dashboard", href: "/dashboard", icon: LayoutDashboard },
   { title: "Lists", href: "/lists", icon: Users },
   { title: "Compose", href: "/compose", icon: PenLine },
+  { title: "Templates", href: "/templates", icon: FileText },
   { title: "Campaigns", href: "/campaigns", icon: Send },
   { title: "SMTP Settings", href: "/settings/smtp", icon: Settings },
 ] as const;

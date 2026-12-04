@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 
 import {
@@ -9,11 +10,12 @@ import {
 import { TemplateDelete } from "@/components/templates/template-delete";
 
 /**
- * TemplateLibrary — the per-list saved-template browse + delete surface (tpl). A
- * presentational RSC-friendly component (no client hooks of its own): it renders
- * ONLY the templates its parent RSC already resolved via
- * listTemplatesForRecipientSet, so the owner + list scope (and the D1 exclusion of
- * NULL-scoped legacy rows) is enforced upstream at the data layer.
+ * TemplateLibrary — a saved-template browse + delete card (tpl). A presentational
+ * RSC-friendly component (no client hooks of its own): it renders ONLY the
+ * templates its parent RSC already resolved through an owner-scoped DAL read, so
+ * tenancy is enforced upstream at the data layer. Used by the per-list library on
+ * /lists/[id] and by the all-templates page /templates (one card per list), which
+ * passes its own `title`.
  *
  * Each row shows the template's subject (truncated) + a relative save date and a
  * <TemplateDelete> confirm affordance. Every cell renders as escaped JSX text only
@@ -52,13 +54,15 @@ type LibraryTemplate = {
 
 export function TemplateLibrary({
   templates,
+  title = "Saved templates",
 }: {
   templates: LibraryTemplate[];
+  title?: ReactNode;
 }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-xl">Saved templates</CardTitle>
+        <CardTitle className="text-xl">{title}</CardTitle>
       </CardHeader>
       <CardContent>
         {templates.length === 0 ? (
