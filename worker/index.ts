@@ -59,6 +59,7 @@ function envInt(name: string, fallback: number): number {
 const SEND_DELAY_MS = envInt("SEND_DELAY_MS", 1000);
 const WORKER_POLL_MS = envInt("WORKER_POLL_MS", 2000);
 const WORKER_LEASE_SEC = envInt("WORKER_LEASE_SEC", 300);
+const PAUSE_BACKOFF_SEC = envInt("PAUSE_BACKOFF_SEC", 900);
 // How often the pre-loop schema gate re-checks for the migrated schema, and how
 // long it waits before giving up (restart policy then retries from scratch).
 const SCHEMA_GATE_POLL_MS = 2000;
@@ -211,6 +212,7 @@ function main(): void {
       workerId,
       leaseSec: WORKER_LEASE_SEC,
       delayMs: SEND_DELAY_MS,
+      pauseBackoffSec: PAUSE_BACKOFF_SEC,
       shouldStop: () => stopping,
     })
       .then((result) => {
@@ -228,6 +230,16 @@ function main(): void {
           logger.warn(
             { campaignId: result.campaignId, reason: result.reason },
             "campaign aborted — lease reclaimed by another worker",
+          );
+        } else if (result.claimed && result.outcome === "paused") {
+          logger.warn(
+            {
+              campaignId: result.campaignId,
+              sent: result.sent,
+              reason: result.reason,
+              retryInSec: PAUSE_BACKOFF_SEC,
+            },
+            "campaign paused — SMTP server temporarily refused a message",
           );
         } else if (result.claimed && result.outcome === "cancelled") {
           logger.info(

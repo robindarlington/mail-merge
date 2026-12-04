@@ -118,7 +118,10 @@ export default async function CampaignsPage() {
                     {campaign.total} recipients
                   </TableCell>
                   <TableCell>
-                    <CampaignStatusBadge status={campaign.status} />
+                    <CampaignStatusBadge
+                      status={campaign.status}
+                      paused={campaign.resume_at !== null}
+                    />
                   </TableCell>
                   <TableCell>
                     {campaign.sent_count} / {campaign.total} sent

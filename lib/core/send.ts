@@ -89,7 +89,7 @@ export interface SendArgs {
 /** Structured result of a single send — the contract the Phase 6 worker reads. */
 export type SendResult =
   | { ok: true; messageId: string }
-  | { ok: false; error: { message: string; code?: string } };
+  | { ok: false; error: { message: string; code?: string; responseCode?: number } };
 
 export const DEFAULT_DELAY_MS = 3000;
 
@@ -152,15 +152,42 @@ export async function sendOne(args: SendArgs): Promise<SendResult> {
     });
     return { ok: true, messageId: info.messageId ?? "" };
   } catch (err) {
-    const e = err as { message?: string; code?: string };
+    const e = err as { message?: string; code?: string; responseCode?: number };
     return {
       ok: false,
       error: {
         message: e?.message ?? String(err),
         ...(e?.code ? { code: e.code } : {}),
+        // The SMTP reply code (e.g. 450, 550) when the server answered.
+        ...(typeof e?.responseCode === "number" ? { responseCode: e.responseCode } : {}),
       },
     };
   }
+}
+
+/**
+ * True when a stored failure message carries a 4xx SMTP reply, for example
+ * "Mail command failed: 450 4.7.1 ... max 120 mails per sender 1h". A 4xx reply
+ * is TEMPORARY by the SMTP standard (rate limits, greylisting, a busy mailbox):
+ * the same message can succeed later. 5xx replies are permanent.
+ */
+export function isTemporarySmtpMessage(message: string | null | undefined): boolean {
+  if (!message) return false;
+  return /(^|:\s*)4\d\d[\s-]/.test(message);
+}
+
+/**
+ * True when a failed send was a TEMPORARY SMTP rejection (a 4xx reply). Uses the
+ * reply code nodemailer reports, and falls back to the message text.
+ */
+export function isTemporarySmtpFailure(error: {
+  message: string;
+  responseCode?: number;
+}): boolean {
+  if (typeof error.responseCode === "number") {
+    return error.responseCode >= 400 && error.responseCode < 500;
+  }
+  return isTemporarySmtpMessage(error.message);
 }
 
 /** Configurable inter-send delay (carry-forward of the CLI's DELAY_MS). */

@@ -22,8 +22,8 @@ import { Button } from "@/components/ui/button";
 /**
  * StopCampaignButton — stops a queued or running send after a confirm step. The
  * server flips the campaign to `stopped`; the worker sends at most the message
- * already in flight. Messages already sent stay sent; the rest are never sent and
- * the campaign cannot be resumed (start a new send instead).
+ * already in flight. Messages already sent stay sent; the rest stay unsent until
+ * the user resumes the campaign (ResumeCampaignButton).
  *
  * SECURITY: the client only proposes `campaignId`; stopCampaign re-derives userId
  * server-side and owner-scopes the update.
@@ -68,8 +68,8 @@ export function StopCampaignButton({ campaignId }: { campaignId: number }) {
           <AlertDialogTitle>Stop this send?</AlertDialogTitle>
           <AlertDialogDescription>
             Messages already sent stay sent. A message that is sending right now
-            may still go out. The rest will not be sent, and you can&apos;t resume
-            this send later.
+            may still go out. The rest will not be sent unless you resume this
+            send later from this page.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

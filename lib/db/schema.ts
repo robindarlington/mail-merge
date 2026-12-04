@@ -156,6 +156,12 @@ export const campaigns = sqliteTable("campaigns", {
   created_at: integer("created_at").notNull().default(unixNow),
   started_at: integer("started_at"),
   finished_at: integer("finished_at"),
+  // Set when the SMTP server temporarily refused a message (a 4xx reply, e.g. an
+  // hourly sending limit): the campaign goes back to `queued` and is not claimed
+  // again before `resume_at`. `pause_reason` keeps the server's reply for the UI.
+  // Both are cleared when the campaign is claimed again. Nullable additive columns.
+  resume_at: integer("resume_at"),
+  pause_reason: text("pause_reason"),
 });
 
 /**

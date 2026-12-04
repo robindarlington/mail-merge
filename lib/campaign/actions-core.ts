@@ -55,6 +55,7 @@ import {
   createDraftCampaign,
   deleteCampaignForUser,
   stopCampaignForUser,
+  requeueUnsentForUser,
   enqueueCampaign as enqueueCampaignDal,
   getCampaignForUser,
   getCampaignProgressRow,
@@ -623,6 +624,10 @@ export type ProgressData = {
   failed: number;
   remaining: number;
   current: string | null;
+  /** Set while the campaign waits after a temporary SMTP refusal (unixepoch s). */
+  resumeAt: number | null;
+  /** The SMTP server's reply that caused the pause. */
+  pauseReason: string | null;
 };
 
 /** Uniform result (never rejects). */
@@ -656,6 +661,8 @@ export async function getCampaignProgressCore(
       failed: row.failed_count,
       remaining: row.total - row.sent_count - row.failed_count,
       current: row.current,
+      resumeAt: row.resume_at,
+      pauseReason: row.pause_reason,
     },
   };
 }
@@ -762,4 +769,39 @@ export async function stopCampaignCore(
   const stopped = stopCampaignForUser(userId, idParsed.data);
   if (stopped.length !== 1) return { ok: false, error: { kind: "not_active" } };
   return { ok: true };
+}
+
+// --- Resume seam -------------------------------------------------------------
+//
+// Send a finished/failed/stopped campaign to the recipients who did not get it:
+// rows refused with a temporary SMTP reply (4xx) and rows a stop left pending.
+// Never re-sends a delivered, permanently failed, or interrupted row.
+
+/** The closed error surface the resume action returns (message-only). */
+export type ResumeCampaignError =
+  | { kind: "unauthenticated" }
+  | { kind: "validation"; issues: unknown }
+  | { kind: "nothing_to_send" };
+
+/** The uniform result the resume seam + action resolve to (never rejects). */
+export type ResumeCampaignResult =
+  | { ok: true; data: { toSend: number } }
+  | { ok: false; error: ResumeCampaignError };
+
+/**
+ * Resume seam (testable): validate the id → the DAL's owner-scoped transaction.
+ * `undefined` (not owned, still active, or nothing left to send) maps to
+ * `nothing_to_send`; nothing changes.
+ */
+export async function resumeCampaignCore(
+  userId: string,
+  input: { campaignId: unknown },
+): Promise<ResumeCampaignResult> {
+  const idParsed = campaignIdSchema.safeParse(input.campaignId);
+  if (!idParsed.success) {
+    return { ok: false, error: { kind: "validation", issues: idParsed.error.issues } };
+  }
+  const toSend = requeueUnsentForUser(userId, idParsed.data);
+  if (toSend === undefined) return { ok: false, error: { kind: "nothing_to_send" } };
+  return { ok: true, data: { toSend } };
 }

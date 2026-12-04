@@ -11,6 +11,7 @@ import {
   listAttachmentsForCampaign,
   toSmtpConfigDto,
 } from "@/lib/data";
+import { isTemporarySmtpMessage } from "@/lib/core";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
@@ -24,6 +25,7 @@ import { CampaignStatusBadge } from "@/components/campaign/campaign-status-badge
 import { CampaignSummaryLine } from "@/components/campaign/campaign-summary-line";
 import { DeleteCampaignButton } from "@/components/campaign/delete-campaign-button";
 import { ProgressPanel } from "@/components/campaign/progress-panel";
+import { ResumeCampaignButton } from "@/components/campaign/resume-campaign-button";
 import { RecipientResultsTable } from "@/components/campaign/recipient-results-table";
 
 /**
@@ -88,6 +90,15 @@ export default async function CampaignDetailPage({
   const title = template?.subject ?? `Campaign #${campaign.id}`;
   const smtp = configRow ? toSmtpConfigDto(configRow) : null;
   const isActive = campaign.status === "queued" || campaign.status === "running";
+  // Recipients a resume would send to: rows still pending (a stopped send) and
+  // rows refused with a temporary SMTP reply. Display only; the server recomputes.
+  const unsentCount = isActive
+    ? 0
+    : records.filter(
+        (r) =>
+          r.status === "pending" ||
+          (r.status === "failed" && isTemporarySmtpMessage(r.error)),
+      ).length;
   const canDownload =
     campaign.status === "completed" ||
     campaign.status === "failed" ||
@@ -108,7 +119,10 @@ export default async function CampaignDetailPage({
       <div className="flex flex-col gap-2">
         <div className="flex items-center gap-3">
           <h1 className="text-xl font-semibold leading-[1.2]">{title}</h1>
-          <CampaignStatusBadge status={campaign.status} />
+          <CampaignStatusBadge
+            status={campaign.status}
+            paused={campaign.resume_at !== null}
+          />
         </div>
         <p className="text-sm text-muted-foreground">
           Started {formatStartedAt(campaign.started_at ?? campaign.created_at)} ·{" "}
@@ -131,6 +145,8 @@ export default async function CampaignDetailPage({
             remaining:
               campaign.total - campaign.sent_count - campaign.failed_count,
             current: null,
+            resumeAt: campaign.resume_at,
+            pauseReason: campaign.pause_reason,
           }}
         />
       ) : campaign.status === "failed" ? (
@@ -142,7 +158,7 @@ export default async function CampaignDetailPage({
           </AlertTitle>
           <AlertDescription>
             {campaign.sent_count > 0
-              ? `The send stopped after ${campaign.sent_count} of ${campaign.total} messages — your SMTP server stopped accepting the connection, or the settings were no longer valid. Delivered messages are listed below; nothing was sent twice. Check your SMTP settings and start a new send for the rest.`
+              ? `The send stopped after ${campaign.sent_count} of ${campaign.total} messages — your SMTP server stopped accepting the connection, or the settings were no longer valid. Delivered messages are listed below; nothing was sent twice. Check your SMTP settings, then send to the rest from this page.`
               : "No emails were sent. Either the recipient list's stored file was missing, or your SMTP server didn't accept the connection. Check the list still opens under Lists and your SMTP settings, then start a new send."}
           </AlertDescription>
         </Alert>
@@ -154,6 +170,15 @@ export default async function CampaignDetailPage({
           failed={campaign.failed_count}
         />
       )}
+
+      {unsentCount > 0 ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <ResumeCampaignButton campaignId={campaign.id} unsentCount={unsentCount} />
+          <span className="text-sm text-muted-foreground">
+            Recipients who already received this email are never sent it again.
+          </span>
+        </div>
+      ) : null}
 
       <div className="flex items-center justify-between gap-3">
         <h2 className="text-xl font-semibold leading-[1.2]">

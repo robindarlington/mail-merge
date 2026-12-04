@@ -40,7 +40,10 @@ import { claimNextCampaign } from "@/lib/worker/claim";
 import { recoverOrphanedSending } from "@/lib/worker/recover";
 import { materializeSendRecords } from "@/lib/worker/materialize";
 import { runCampaign } from "@/lib/worker/process";
-import { markCompleted, markFailed } from "@/lib/worker/finalize";
+import { markCompleted, markFailed, markPaused } from "@/lib/worker/finalize";
+
+/** Default wait before a paused campaign is retried (15 minutes). */
+export const DEFAULT_PAUSE_BACKOFF_SEC = 900;
 
 /**
  * Thrown by the ownership-checked heartbeat when a lease bump matches zero rows —
@@ -65,6 +68,9 @@ export interface TickOptions {
   delayMs: number;
   /** Inject a stub transport in tests so no real socket is opened. */
   transportOverride?: MailTransport;
+  /** Seconds to wait before retrying a campaign the SMTP server temporarily
+   *  refused (4xx). Defaults to DEFAULT_PAUSE_BACKOFF_SEC. */
+  pauseBackoffSec?: number;
   /** Cooperative stop signal (SIGTERM) checked between rows for a graceful drain
    *  (WR-03). When it trips mid-batch the campaign is left `running` for the
    *  reclaim path to resume; the tick reports outcome "stopped". */
@@ -78,7 +84,8 @@ export type TickResult =
   | { claimed: true; campaignId: number; outcome: "failed"; reason: string }
   | { claimed: true; campaignId: number; outcome: "aborted"; reason: string }
   | { claimed: true; campaignId: number; outcome: "stopped"; sent: number; failed: number }
-  | { claimed: true; campaignId: number; outcome: "cancelled" };
+  | { claimed: true; campaignId: number; outcome: "cancelled" }
+  | { claimed: true; campaignId: number; outcome: "paused"; sent: number; reason: string };
 
 /**
  * Claim the next campaign and drive its full lifecycle. Returns `{ claimed:false }`
@@ -173,6 +180,25 @@ export async function tick(opts: TickOptions): Promise<TickResult> {
       outcome: "stopped",
       sent: r.sent,
       failed: r.failed,
+    };
+  }
+
+  if (r.ok && r.paused) {
+    // The SMTP server temporarily refused a message (e.g. an hourly limit). The
+    // row is back to pending; requeue the campaign with a backoff. The fenced
+    // write is a no-op if the user stopped it meanwhile.
+    markPaused(
+      campaign.id,
+      opts.workerId,
+      opts.pauseBackoffSec ?? DEFAULT_PAUSE_BACKOFF_SEC,
+      r.paused.reason,
+    );
+    return {
+      claimed: true,
+      campaignId: campaign.id,
+      outcome: "paused",
+      sent: r.sent,
+      reason: r.paused.reason,
     };
   }
 

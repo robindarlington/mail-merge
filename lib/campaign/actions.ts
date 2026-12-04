@@ -29,6 +29,7 @@ import {
   getCampaignProgressCore,
   deleteCampaignCore,
   stopCampaignCore,
+  resumeCampaignCore,
   type TestSendInput,
   type TestSendResult,
   type PrepareInput,
@@ -39,6 +40,7 @@ import {
   type ProgressResult,
   type DeleteCampaignResult,
   type StopCampaignResult,
+  type ResumeCampaignResult,
 } from "./actions-core";
 import { campaignIdSchema, TEST_SEND_DELAY_MS } from "./schema";
 
@@ -58,6 +60,8 @@ export type {
   DeleteCampaignResult,
   StopCampaignError,
   StopCampaignResult,
+  ResumeCampaignError,
+  ResumeCampaignResult,
 } from "./actions-core";
 
 /**
@@ -180,6 +184,27 @@ export async function stopCampaign(
   const { userId } = await auth();
   if (!userId) return { ok: false, error: { kind: "unauthenticated" } };
   const result = await stopCampaignCore(userId, input);
+  if (result.ok) {
+    const { revalidatePath } = await import("next/cache");
+    revalidatePath("/campaigns");
+    revalidatePath(`/campaigns/${String(input.campaignId)}`);
+  }
+  return result;
+}
+
+/**
+ * resumeCampaign: auth → delegate. Re-queues a finished, failed, or stopped
+ * campaign for the recipients who did not get the email (temporary SMTP refusals
+ * and rows a stop left unsent). Owner-scoped server-side; revalidates the history
+ * list and the detail page.
+ */
+export async function resumeCampaign(
+  input: ConfirmInput,
+): Promise<ResumeCampaignResult> {
+  const { auth } = await import("@clerk/nextjs/server");
+  const { userId } = await auth();
+  if (!userId) return { ok: false, error: { kind: "unauthenticated" } };
+  const result = await resumeCampaignCore(userId, input);
   if (result.ok) {
     const { revalidatePath } = await import("next/cache");
     revalidatePath("/campaigns");
