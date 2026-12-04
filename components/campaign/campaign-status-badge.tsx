@@ -1,4 +1,4 @@
-import { CheckCircle2, Clock, Loader2, XCircle } from "lucide-react";
+import { CheckCircle2, CircleStop, Clock, Loader2, XCircle } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 
@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
  *   running   → "Sending"   · secondary · Loader2 (spin)   (neutral, live)
  *   completed → "Completed" · secondary · CheckCircle2     (text-success)
  *   failed    → "Failed"    · destructive · XCircle        (whole-campaign abort)
+ *   stopped   → "Stopped"   · secondary · CircleStop       (the user stopped it)
  *
  * A completed campaign that had some per-recipient failures is STILL "Completed"
  * (success-toned) — the muted "{failed} failed" note is rendered separately by the
@@ -38,6 +39,13 @@ export function CampaignStatusBadge({ status }: { status: string }) {
         <Badge variant="destructive">
           <XCircle />
           Failed
+        </Badge>
+      );
+    case "stopped":
+      return (
+        <Badge variant="secondary">
+          <CircleStop />
+          Stopped
         </Badge>
       );
     case "queued":

@@ -385,7 +385,11 @@ test("a later chunk (offset === CHUNK_SIZE) skips verify and still sends its sli
   );
   assert.equal(result.ok, true);
   assert.equal(stub.calls.verify, 0, "connectivity already proven on chunk 0");
-  assert.equal(stub.calls.send, ROW_COUNT - TEST_SEND_CHUNK_SIZE, "sends the final slice");
+  assert.equal(
+    stub.calls.send,
+    Math.min(TEST_SEND_CHUNK_SIZE, ROW_COUNT - TEST_SEND_CHUNK_SIZE),
+    "sends the next slice",
+  );
 });
 
 test("cursor: chunk 0 reports more, the final chunk reports done; looping covers every row once", async () => {
@@ -426,23 +430,88 @@ test("cursor: chunk 0 reports more, the final chunk reports done; looping covers
   }
 });
 
+/** Drive a whole test batch the way the client does; one stub spans every chunk. */
+async function runWholeBatch(
+  stub: ReturnType<typeof stubTransport>,
+  limit?: number,
+): Promise<{ sent: number; failed: number; errors: string[]; total: number }> {
+  let offset = 0;
+  let done = false;
+  let guard = 0;
+  const totals = { sent: 0, failed: 0, errors: [] as string[], total: 0 };
+  while (!done && guard++ < 100) {
+    const res = await sendTestBatchChunkCore(
+      USER,
+      { recipientSetId, templateId, smtpConfigId, testAddress: TEST_ADDRESS, offset, limit },
+      stub,
+    );
+    assert.equal(res.ok, true);
+    if (!res.ok) break;
+    totals.sent += res.data.sent;
+    totals.failed += res.data.failed;
+    totals.errors.push(...res.data.errors);
+    totals.total = res.data.total;
+    offset = res.data.nextOffset;
+    done = res.data.done;
+  }
+  return totals;
+}
+
 test("a per-row send failure is isolated: the row lands in failed/errors, the rest still send", async () => {
-  // Throw on the 4th send (index 3) of chunk 0.
+  // Throw on the 4th send (index 3) of the batch.
   const stub = stubTransport({ verifyOk: true, failOnSend: 3, sendMessage: "550 nope" });
-  const result = await sendTestBatchChunkCore(
+  const result = await runWholeBatch(stub);
+  assert.equal(result.sent, ROW_COUNT - 1, "the other rows still send");
+  assert.equal(result.failed, 1);
+  assert.equal(result.errors.length, 1);
+  assert.equal(typeof result.errors[0], "string", "errors are message strings, never raw Errors");
+  // Every row was still attempted — one failure does not abort the batch.
+  assert.equal(stub.calls.send, ROW_COUNT);
+});
+
+test("limit: a test of the first N rows sends exactly those rows and reports done at N", async () => {
+  const stub = stubTransport({ verifyOk: true });
+  const result = await runWholeBatch(stub, 5);
+  assert.equal(result.total, 5, "total is capped at the limit");
+  assert.equal(result.sent, 5);
+  assert.deepEqual(
+    stub.sent.map((m) => m.subject),
+    ["Hi name0", "Hi name1", "Hi name2", "Hi name3", "Hi name4"],
+    "only the first N rows, in order",
+  );
+});
+
+test("limit: a limit above the row count covers the whole list", async () => {
+  const stub = stubTransport({ verifyOk: true });
+  const result = await runWholeBatch(stub, ROW_COUNT + 50);
+  assert.equal(result.total, ROW_COUNT);
+  assert.equal(stub.calls.send, ROW_COUNT);
+});
+
+test("limit: an offset at or past the limit sends nothing and reports done", async () => {
+  const stub = stubTransport({ verifyOk: true });
+  const res = await sendTestBatchChunkCore(
     USER,
-    { recipientSetId, templateId, smtpConfigId, testAddress: TEST_ADDRESS, offset: 0 },
+    { recipientSetId, templateId, smtpConfigId, testAddress: TEST_ADDRESS, offset: 5, limit: 5 },
     stub,
   );
-  assert.equal(result.ok, true);
-  if (result.ok) {
-    assert.equal(result.data.sent, TEST_SEND_CHUNK_SIZE - 1, "the other rows still send");
-    assert.equal(result.data.failed, 1);
-    assert.equal(result.data.errors.length, 1);
-    assert.equal(typeof result.data.errors[0], "string", "errors are message strings, never raw Errors");
+  assert.equal(res.ok, true);
+  if (res.ok) assert.equal(res.data.done, true);
+  assert.equal(stub.calls.send, 0, "the server enforces the limit, not just the client");
+});
+
+test("limit: a 0/negative/non-numeric limit fails as validation and sends nothing", async () => {
+  for (const limit of [0, -1, "abc"]) {
+    const stub = stubTransport({ verifyOk: true });
+    const res = await sendTestBatchChunkCore(
+      USER,
+      { recipientSetId, templateId, smtpConfigId, testAddress: TEST_ADDRESS, offset: 0, limit },
+      stub,
+    );
+    assert.equal(res.ok, false);
+    if (!res.ok) assert.equal(res.error.kind, "validation");
+    assert.equal(stub.calls.send, 0);
   }
-  // Every row was still attempted — one failure does not abort the chunk.
-  assert.equal(stub.calls.send, TEST_SEND_CHUNK_SIZE);
 });
 
 test("redaction: no result field ever carries the decrypted password (T-5-CRED)", async () => {

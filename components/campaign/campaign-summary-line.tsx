@@ -13,7 +13,10 @@ import { AlertCircle, CheckCircle2 } from "lucide-react";
  *
  * A whole-campaign abort (`status === "failed"`) is NOT handled here — that is a
  * destructive Alert with the abort reason, rendered by the detail page. This
- * component returns null for any non-`completed` status.
+ * component returns null for any status other than `completed` or `stopped`.
+ *
+ * `stopped` (the user pressed Stop) gets one muted line with the sent / failed /
+ * not-sent split.
  */
 export function CampaignSummaryLine({
   status,
@@ -26,6 +29,20 @@ export function CampaignSummaryLine({
   sent: number;
   failed: number;
 }) {
+  if (status === "stopped") {
+    const notSent = Math.max(total - sent - failed, 0);
+    return (
+      <div className="flex items-start gap-2 text-sm text-muted-foreground">
+        <AlertCircle className="mt-0.5 size-4 shrink-0" />
+        <span>
+          {sent + failed === 0
+            ? "You stopped this send before any messages went out."
+            : `You stopped this send. ${sent} sent${failed > 0 ? `, ${failed} failed` : ""}, ${notSent} not sent.`}
+        </span>
+      </div>
+    );
+  }
+
   if (status !== "completed") return null;
 
   if (failed === 0) {

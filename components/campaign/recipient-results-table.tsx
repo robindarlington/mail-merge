@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  CircleStop,
   Clock,
   Loader2,
   XCircle,
@@ -23,6 +24,7 @@ import {
  *
  * Per-recipient Status Vocabulary (06-UI-SPEC), enforced exactly:
  *   pending   → Clock, muted,            reason "—"
+ *   pending on a `stopped` campaign → CircleStop, muted, label "Not sent"
  *   sending   → Loader2 (spin),          reason "—"
  *   sent      → CheckCircle2, text-success, reason "—"
  *   failed    → XCircle, text-destructive,  reason = the stored message string
@@ -50,7 +52,13 @@ function formatSentAt(unixSeconds: number | null): string {
   }).format(new Date(unixSeconds * 1000));
 }
 
-function StatusCell({ record }: { record: SendRecord }) {
+function StatusCell({
+  record,
+  campaignStatus,
+}: {
+  record: SendRecord;
+  campaignStatus?: string;
+}) {
   const interrupted =
     record.status === "failed" &&
     (record.error ?? "").startsWith(INTERRUPTED_PREFIX);
@@ -84,6 +92,15 @@ function StatusCell({ record }: { record: SendRecord }) {
       <span className="flex items-center gap-1.5 text-destructive">
         <XCircle className="size-4 shrink-0" />
         Failed
+      </span>
+    );
+  }
+  // A stopped campaign never sends its pending rows.
+  if (campaignStatus === "stopped") {
+    return (
+      <span className="flex items-center gap-1.5 text-muted-foreground">
+        <CircleStop className="size-4 shrink-0" />
+        Not sent
       </span>
     );
   }
@@ -133,6 +150,13 @@ export function RecipientResultsTable({
         </div>
       );
     }
+    if (campaignStatus === "stopped") {
+      return (
+        <div className="py-6 text-sm text-muted-foreground">
+          This send was stopped before any recipients were prepared.
+        </div>
+      );
+    }
     if (campaignStatus === "completed") {
       return (
         <div className="py-6 text-sm text-muted-foreground">
@@ -171,7 +195,7 @@ export function RecipientResultsTable({
               {attachmentNames?.get(record.id) ?? "—"}
             </TableCell>
             <TableCell>
-              <StatusCell record={record} />
+              <StatusCell record={record} campaignStatus={campaignStatus} />
             </TableCell>
             <TableCell className="text-muted-foreground">
               {reasonFor(record)}

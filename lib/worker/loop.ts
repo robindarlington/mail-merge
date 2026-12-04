@@ -21,6 +21,12 @@
  *  5. markCompleted (on ok) / markFailed (on !ok) — the terminal transition that
  *     releases the lease (06-RESEARCH verify-abort → markFailed 375-378, A5).
  *
+ * User stop: the web app's Stop button flips the campaign to `stopped` and clears
+ * `worker_id`. Before each row the run re-checks that this worker still owns the
+ * campaign, so a stop lands between rows; a stop during a send makes the next
+ * heartbeat throw LeaseLostError. Either way the tick reports `cancelled` and does
+ * NOT finalize — the campaign is already terminal.
+ *
  * Lease heartbeat (Pattern 4): `onHeartbeat` fires once per processed row and
  * bumps the campaign's lease so a long batch is never mistaken for a crashed
  * worker and stolen by another claim mid-send. A single UPDATE, no new opener (D-04).
@@ -71,7 +77,8 @@ export type TickResult =
   | { claimed: true; campaignId: number; outcome: "completed"; sent: number; failed: number }
   | { claimed: true; campaignId: number; outcome: "failed"; reason: string }
   | { claimed: true; campaignId: number; outcome: "aborted"; reason: string }
-  | { claimed: true; campaignId: number; outcome: "stopped"; sent: number; failed: number };
+  | { claimed: true; campaignId: number; outcome: "stopped"; sent: number; failed: number }
+  | { claimed: true; campaignId: number; outcome: "cancelled" };
 
 /**
  * Claim the next campaign and drive its full lifecycle. Returns `{ claimed:false }`
@@ -107,6 +114,11 @@ export async function tick(opts: TickOptions): Promise<TickResult> {
   const onHeartbeat = (campaignId: number) =>
     bumpLease(campaignId, opts.workerId, opts.leaseSec);
 
+  // Stop between rows on a worker shutdown (SIGTERM drain) OR when this worker no
+  // longer owns the campaign (the user pressed Stop, or the lease was reclaimed).
+  const shouldStop = () =>
+    (opts.shouldStop?.() ?? false) || !ownsCampaign(campaign.id, opts.workerId);
+
   let r;
   try {
     r = await runCampaign(campaign, {
@@ -114,10 +126,14 @@ export async function tick(opts: TickOptions): Promise<TickResult> {
       transportOverride: opts.transportOverride,
       delayMs: opts.delayMs,
       onHeartbeat,
-      shouldStop: opts.shouldStop,
+      shouldStop,
     });
   } catch (e) {
     if (e instanceof LeaseLostError) {
+      // The user stopped it mid-send: the in-flight row finished, nothing more goes.
+      if (isUserStopped(campaign.id)) {
+        return { claimed: true, campaignId: campaign.id, outcome: "cancelled" };
+      }
       // The lease was reclaimed mid-run by another worker. Do NOT finalize — the
       // new owner is authoritative; touching the campaign here would double-send
       // or stomp its state. Abort quietly and let the new owner drive it.
@@ -129,6 +145,22 @@ export async function tick(opts: TickOptions): Promise<TickResult> {
       };
     }
     throw e;
+  }
+
+  if (r.ok && r.stopped && isUserStopped(campaign.id)) {
+    // The user pressed Stop between rows. The campaign is already terminal.
+    return { claimed: true, campaignId: campaign.id, outcome: "cancelled" };
+  }
+
+  if (r.ok && r.stopped && !ownsCampaign(campaign.id, opts.workerId)) {
+    // Lease reclaimed by another worker between rows — same rule as LeaseLostError:
+    // the new owner is authoritative, so do not touch the campaign.
+    return {
+      claimed: true,
+      campaignId: campaign.id,
+      outcome: "aborted",
+      reason: `lease lost for campaign ${campaign.id}`,
+    };
   }
 
   if (r.ok && r.stopped) {
@@ -178,6 +210,27 @@ function bumpLease(campaignId: number, workerId: string, leaseSec: number): void
     .returning({ id: campaigns.id })
     .all();
   if (bumped.length === 0) throw new LeaseLostError(campaignId);
+}
+
+/** True while `workerId` still holds the campaign's claim. A user stop or a lease
+ *  reclaim changes `worker_id`, so this is the per-row ownership check. */
+function ownsCampaign(campaignId: number, workerId: string): boolean {
+  const row = db
+    .select({ worker_id: campaigns.worker_id })
+    .from(campaigns)
+    .where(eq(campaigns.id, campaignId))
+    .get();
+  return row?.worker_id === workerId;
+}
+
+/** True when the user stopped the campaign (terminal `stopped` status). */
+function isUserStopped(campaignId: number): boolean {
+  const row = db
+    .select({ status: campaigns.status })
+    .from(campaigns)
+    .where(eq(campaigns.id, campaignId))
+    .get();
+  return row?.status === "stopped";
 }
 
 export type { Campaign };

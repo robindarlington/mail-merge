@@ -229,6 +229,11 @@ function main(): void {
             { campaignId: result.campaignId, reason: result.reason },
             "campaign aborted — lease reclaimed by another worker",
           );
+        } else if (result.claimed && result.outcome === "cancelled") {
+          logger.info(
+            { campaignId: result.campaignId },
+            "campaign stopped by the user — remaining rows not sent",
+          );
         } else if (result.claimed && result.outcome === "stopped") {
           logger.info(
             { campaignId: result.campaignId, sent: result.sent, failed: result.failed },

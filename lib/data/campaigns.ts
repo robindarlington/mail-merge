@@ -99,6 +99,35 @@ export function enqueueCampaign(userId: string, id: number) {
     .returning({ id: campaigns.id });
 }
 
+/**
+ * Stop a queued or running campaign at the user's request. A SINGLE owner-scoped
+ * statement flips it to the terminal `stopped` status, stamps `finished_at`, and
+ * RELEASES the lease (`worker_id` → NULL). Releasing the lease is the stop signal:
+ * the worker re-checks ownership before every row and its lease heartbeat fails
+ * after the in-flight row, so it sends at most the message already in progress.
+ * Rows not yet sent stay `pending` and are never sent; `stopped` is never claimable.
+ * Returns the affected rows — empty for a draft/terminal/cross-tenant campaign.
+ */
+export function stopCampaignForUser(userId: string, id: number) {
+  return db
+    .update(campaigns)
+    .set({
+      status: "stopped",
+      finished_at: sql`unixepoch()`,
+      worker_id: null,
+      lease_expires_at: null,
+    })
+    .where(
+      and(
+        eq(campaigns.id, id),
+        eq(campaigns.userId, userId),
+        inArray(campaigns.status, ["queued", "running"]),
+      ),
+    )
+    .returning({ id: campaigns.id })
+    .all();
+}
+
 /** The campaign statuses that mean "committed to a real send" — the window during
  *  which a recipient set's attachment inputs must NOT be mutated (CR-01). */
 const ACTIVE_CAMPAIGN_STATUSES = ["queued", "running"] as const;

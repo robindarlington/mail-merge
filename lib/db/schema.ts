@@ -132,7 +132,8 @@ export const templates = sqliteTable("templates", {
 /**
  * campaigns — the unit of work / the job row. The worker claims a `queued`
  * campaign, leases it, and walks its send_records.
- * status: draft | queued | running | completed | failed
+ * status: draft | queued | running | completed | failed | stopped
+ * (`stopped` = the user stopped the send; unsent rows stay `pending`.)
  */
 export const campaigns = sqliteTable("campaigns", {
   id: integer("id").primaryKey({ autoIncrement: true }),

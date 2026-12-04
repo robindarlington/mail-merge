@@ -60,6 +60,7 @@ export {
   enqueueCampaign,
   countActiveCampaignsForRecipientSet,
   deleteCampaignForUser,
+  stopCampaignForUser,
   listCampaignsForUser,
   getSendRecordsForCampaign,
   getCampaignProgressRow,
