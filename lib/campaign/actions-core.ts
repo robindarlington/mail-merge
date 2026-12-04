@@ -8,12 +8,12 @@
  * T-5-ENDPOINT / AUTH-02). Here it is a plain server-side function: importable by
  * ./actions.ts and by tests, but never wire-callable.
  *
- * sendTestBatchChunkCore — the whole-batch test-send, expressed as a bounded,
+ * sendTestBatchChunkCore — the test-send, expressed as a bounded,
  * client-drivable CHUNK (TEST-01). Each call sends one slice of the recipient
  * rows — every message personalized in BOTH subject and body and redirected to a
  * single test address (CLI --test parity) — and returns a cursor
- * ({nextOffset, done, total}) so the client loops the chunks over the FULL row
- * set. This is the deliberate resolution of the RESEARCH Pitfall-1 tension
+ * ({nextOffset, done, total}) so the client loops the chunks over the first
+ * `limit` rows (or the full row set when no limit is given). This is the deliberate resolution of the RESEARCH Pitfall-1 tension
  * ("whole batch, 500ms throttle, no hard cap" vs. a ~60s reverse-proxy read
  * timeout): the batch is split into short requests the client drives — no worker
  * (Phase 6), no row cap, real progress.
@@ -54,6 +54,7 @@ import { decrypt } from "@/lib/crypto";
 import {
   createDraftCampaign,
   deleteCampaignForUser,
+  stopCampaignForUser,
   enqueueCampaign as enqueueCampaignDal,
   getCampaignForUser,
   getCampaignProgressRow,
@@ -71,6 +72,7 @@ import {
   smtpConfigIdSchema,
   templateIdSchema,
   testAddressSchema,
+  testLimitSchema,
   chunkOffsetSchema,
   TEST_SEND_CHUNK_SIZE,
 } from "./schema";
@@ -94,8 +96,9 @@ export type ActionError =
 /**
  * The per-chunk result payload. `sent`/`failed` count this chunk's rows;
  * `errors` are per-row failure MESSAGE strings (never raw Errors). `nextOffset` +
- * `done` are the cursor the client loops on; `total` is the full row count so the
- * client can render whole-batch progress.
+ * `done` are the cursor the client loops on; `total` is the number of rows this
+ * batch covers (the row count, capped by the limit) so the client can render
+ * progress.
  */
 export type TestSendData = {
   sent: number;
@@ -120,6 +123,8 @@ export type TestSendInput = {
   smtpConfigId: unknown;
   testAddress: unknown;
   offset: unknown;
+  /** Test only the first N rows. Absent (undefined/null) = the whole list. */
+  limit?: unknown;
 };
 
 // papaparse emits `UndetectableDelimiter` for a legitimate single-column CSV (and
@@ -136,8 +141,8 @@ function hasStructuralParseError(
  * decrypt → verify-once (chunk 0) → fill+send the slice → return a cursor. The
  * `transportOverride` lets tests inject a fake `MailTransport` so no live socket
  * is opened; production passes none and builds the real transport from the saved
- * config. `delayMs` is the inter-send throttle applied BETWEEN sends only (never
- * after the last row of a chunk); it defaults to 0 for the pure seam and is
+ * config. `delayMs` is the inter-send throttle applied before every message
+ * except the batch's first; it defaults to 0 for the pure seam and is
  * injected as `TEST_SEND_DELAY_MS` by the production wrapper (the composition
  * root), so a test never sleeps and production always paces at 500ms.
  */
@@ -154,12 +159,17 @@ export async function sendTestBatchChunkCore(
   const cfgIdParsed = smtpConfigIdSchema.safeParse(input.smtpConfigId);
   const addrParsed = testAddressSchema.safeParse(input.testAddress);
   const offsetParsed = chunkOffsetSchema.safeParse(input.offset);
+  const limitParsed =
+    input.limit === undefined || input.limit === null
+      ? ({ success: true, data: undefined } as const)
+      : testLimitSchema.safeParse(input.limit);
   if (
     !idParsed.success ||
     !tplParsed.success ||
     !cfgIdParsed.success ||
     !addrParsed.success ||
-    !offsetParsed.success
+    !offsetParsed.success ||
+    !limitParsed.success
   ) {
     const issues = [
       ...(idParsed.success ? [] : idParsed.error.issues),
@@ -167,6 +177,7 @@ export async function sendTestBatchChunkCore(
       ...(cfgIdParsed.success ? [] : cfgIdParsed.error.issues),
       ...(addrParsed.success ? [] : addrParsed.error.issues),
       ...(offsetParsed.success ? [] : offsetParsed.error.issues),
+      ...(limitParsed.success ? [] : limitParsed.error.issues),
     ];
     return { ok: false, error: { kind: "validation", issues } };
   }
@@ -198,13 +209,17 @@ export async function sendTestBatchChunkCore(
       return { ok: false, error: { kind: "parse_error" } };
     }
     rows = parsed.rows;
-    total = rows.length;
+    // The batch covers the first `limit` rows only (the whole list without one).
+    total =
+      limitParsed.data === undefined
+        ? rows.length
+        : Math.min(rows.length, limitParsed.data);
   } catch (e) {
     // raw is ALWAYS a string — never a raw Error or bytes (T-5-LOG / D-06).
     return { ok: false, error: { kind: "unknown", raw: String((e as Error)?.message ?? e) } };
   }
 
-  const slice = rows.slice(offset, offset + TEST_SEND_CHUNK_SIZE);
+  const slice = rows.slice(offset, Math.min(offset + TEST_SEND_CHUNK_SIZE, total));
 
   // Decrypt the AES-256-GCM triple server-side ONLY — the plaintext lives
   // transiently in this local and never reaches a result field, a throw, or a log
@@ -248,6 +263,9 @@ export async function sendTestBatchChunkCore(
     }
 
     for (let i = 0; i < slice.length; i++) {
+      // Throttle BEFORE every message except the batch's first, so the pacing
+      // holds across request boundaries (a chunk can be a single row).
+      if (offset + i > 0) await throttle(delayMs);
       const { subject, body } = fillMessage(
         { subject: template.subject, body: template.body },
         slice[i],
@@ -260,8 +278,6 @@ export async function sendTestBatchChunkCore(
         failed++;
         errors.push(res.error.message);
       }
-      // Throttle BETWEEN sends only — never after the last row of the chunk.
-      if (i < slice.length - 1) await throttle(delayMs);
     }
   } finally {
     // Never leak the socket. A stub transport has no close() — guard it.
@@ -709,5 +725,41 @@ export async function deleteCampaignCore(
       // A disk-only leftover is harmless (the rows are already gone).
     }
   }
+  return { ok: true };
+}
+
+// --- Stop seam ---------------------------------------------------------------
+//
+// The user stops a queued or running send. The DAL flips the campaign to the
+// terminal `stopped` status and releases the lease in one owner-scoped statement;
+// the worker sees the lost ownership before its next row and stops. A campaign
+// that is already terminal (or a draft, or another tenant's) is `not_active`.
+
+/** The closed error surface the stop action returns (message-only). */
+export type StopCampaignError =
+  | { kind: "unauthenticated" }
+  | { kind: "validation"; issues: unknown }
+  | { kind: "not_active" };
+
+/** The uniform result the stop seam + action resolve to (never rejects). */
+export type StopCampaignResult =
+  | { ok: true }
+  | { ok: false; error: StopCampaignError };
+
+/**
+ * Stop seam (testable): validate the id → the DAL's single owner-scoped
+ * `queued|running → stopped` UPDATE. Zero affected rows (already finished, a
+ * draft, a cross-tenant or bogus id) maps to `not_active`; nothing changes.
+ */
+export async function stopCampaignCore(
+  userId: string,
+  input: { campaignId: unknown },
+): Promise<StopCampaignResult> {
+  const idParsed = campaignIdSchema.safeParse(input.campaignId);
+  if (!idParsed.success) {
+    return { ok: false, error: { kind: "validation", issues: idParsed.error.issues } };
+  }
+  const stopped = stopCampaignForUser(userId, idParsed.data);
+  if (stopped.length !== 1) return { ok: false, error: { kind: "not_active" } };
   return { ok: true };
 }

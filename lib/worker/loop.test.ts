@@ -60,7 +60,9 @@ const { tick } = await import("./loop");
 const { createRecipientSet } = await import("@/lib/data");
 const { createTemplate } = await import("@/lib/data");
 const { createSmtpConfig } = await import("@/lib/data");
-const { createDraftCampaign, enqueueCampaign } = await import("@/lib/data");
+const { createDraftCampaign, enqueueCampaign, stopCampaignForUser } = await import(
+  "@/lib/data"
+);
 const { encrypt } = await import("@/lib/crypto");
 const { migrate } = await import("drizzle-orm/better-sqlite3/migrator");
 const { eq } = await import("drizzle-orm");
@@ -256,6 +258,82 @@ test("a drain stop mid-run leaves the campaign running for resume (WR-03)", asyn
     ADDRS.length - 1,
     "the undelivered rows remain pending",
   );
+});
+
+test("a user stop between rows halts the send; the campaign stays stopped and unsent rows stay pending", async () => {
+  const id = await queuedCampaign();
+
+  let sent = 0;
+  const transport = {
+    async verify() {
+      return true;
+    },
+    async sendMail() {
+      sent++;
+      // The user presses Stop while the first message is in flight.
+      if (sent === 1) stopCampaignForUser(USER, id);
+      return { messageId: `m${sent}` };
+    },
+  } as unknown as MailTransport;
+
+  const result = await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: transport });
+
+  assert.equal(result.claimed && result.outcome, "cancelled");
+  assert.equal(sent, 1, "only the in-flight message went out");
+
+  const camp = await campaignRow(id);
+  assert.equal(camp!.status, "stopped", "not overwritten by completed/failed");
+  assert.equal(camp!.worker_id, null);
+  assert.equal(camp!.sent_count, 1, "the in-flight row is still recorded as sent");
+
+  const rows = await recordsFor(id);
+  assert.equal(rows.filter((r) => r.status === "sent").length, 1);
+  assert.equal(rows.filter((r) => r.status === "pending").length, ADDRS.length - 1);
+
+  // A stopped campaign is never claimed again.
+  const again = await tick({ workerId: "w2", leaseSec: 300, delayMs: 0, transportOverride: transport });
+  assert.equal(again.claimed, false);
+  assert.equal(sent, 1);
+});
+
+test("a user stop that lands before the first row sends nothing (per-row ownership check)", async () => {
+  const id = await queuedCampaign();
+  let sent = 0;
+  const transport = {
+    async verify() {
+      // Claimed and verifying — the user stops it before any row goes out.
+      stopCampaignForUser(USER, id);
+      return true;
+    },
+    async sendMail() {
+      sent++;
+      return { messageId: `m${sent}` };
+    },
+  } as unknown as MailTransport;
+
+  const result = await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: transport });
+  assert.equal(result.claimed && result.outcome, "cancelled");
+  assert.equal(sent, 0);
+  assert.equal((await campaignRow(id))!.status, "stopped");
+});
+
+test("a user stop on a queued campaign means the worker never sends it", async () => {
+  const id = await queuedCampaign();
+  assert.equal(stopCampaignForUser(USER, id).length, 1);
+  const transport = stubTransport();
+  const result = await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: transport });
+  assert.equal(result.claimed, false);
+  assert.equal(transport.calls.send, 0);
+  assert.equal((await campaignRow(id))!.status, "stopped");
+});
+
+test("stopCampaignForUser refuses a finished campaign and another tenant's campaign", async () => {
+  const id = await queuedCampaign();
+  assert.equal(stopCampaignForUser("user_someone_else", id).length, 0, "cross-tenant stop is refused");
+  await tick({ workerId: "w1", leaseSec: 300, delayMs: 0, transportOverride: stubTransport() });
+  assert.equal((await campaignRow(id))!.status, "completed");
+  assert.equal(stopCampaignForUser(USER, id).length, 0, "a completed campaign cannot be stopped");
+  assert.equal((await campaignRow(id))!.status, "completed");
 });
 
 test("a materialize failure marks the campaign failed — no infinite reclaim loop (CR-02)", async () => {

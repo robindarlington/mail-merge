@@ -28,6 +28,7 @@ import {
   enqueueCampaignCore,
   getCampaignProgressCore,
   deleteCampaignCore,
+  stopCampaignCore,
   type TestSendInput,
   type TestSendResult,
   type PrepareInput,
@@ -37,6 +38,7 @@ import {
   type EnqueueResult,
   type ProgressResult,
   type DeleteCampaignResult,
+  type StopCampaignResult,
 } from "./actions-core";
 import { campaignIdSchema, TEST_SEND_DELAY_MS } from "./schema";
 
@@ -54,6 +56,8 @@ export type {
   ProgressResult,
   DeleteCampaignError,
   DeleteCampaignResult,
+  StopCampaignError,
+  StopCampaignResult,
 } from "./actions-core";
 
 /**
@@ -159,6 +163,27 @@ export async function deleteCampaign(
   if (result.ok) {
     const { revalidatePath } = await import("next/cache");
     revalidatePath("/campaigns");
+  }
+  return result;
+}
+
+/**
+ * stopCampaign: auth → delegate. Stops a queued or running send. Re-derives
+ * `userId` server-side; the client-supplied id is only a proposal that the DAL
+ * owner-scopes. On success revalidates the history list and the detail page so
+ * both show the `stopped` status.
+ */
+export async function stopCampaign(
+  input: ConfirmInput,
+): Promise<StopCampaignResult> {
+  const { auth } = await import("@clerk/nextjs/server");
+  const { userId } = await auth();
+  if (!userId) return { ok: false, error: { kind: "unauthenticated" } };
+  const result = await stopCampaignCore(userId, input);
+  if (result.ok) {
+    const { revalidatePath } = await import("next/cache");
+    revalidatePath("/campaigns");
+    revalidatePath(`/campaigns/${String(input.campaignId)}`);
   }
   return result;
 }

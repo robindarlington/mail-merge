@@ -10,7 +10,7 @@ import { Separator } from "@/components/ui/separator";
  * the 09-UI-SPEC Docs table (exact page heading, intro, and the seven step
  * headings); prose is accurate to the shipped app (verify-before-save SMTP,
  * email-column detection, {{merge-field}} autocomplete, empty-value preview
- * warnings, whole-batch test-send, a confirmation gate, live progress + a
+ * warnings, test-send (first N rows or the whole batch), a confirmation gate, live progress + a
  * downloadable record). Nests inside the marketing shell (header + SiteFooter),
  * so BRAND-01 attribution rides along. Inline links use the neutral underlined
  * idiom (D-5), never accent.
@@ -72,9 +72,11 @@ export default function DocsPage() {
       <section className="flex flex-col gap-2">
         <h2 className="text-xl font-semibold">5. Test-send</h2>
         <p className="text-base">
-          Send the whole batch to a single address to proof it end to end. Every
-          row is really merged and delivered, but all of it lands in one inbox —
-          a full dress rehearsal that touches none of your recipients.
+          Send a test to a single address to proof it end to end. Choose how many
+          rows to test — the first 5 by default, or the whole list. Every tested
+          row is really merged and delivered, but all of it lands in one inbox
+          and touches none of your recipients. If you spot a mistake, press Stop;
+          leaving the page also stops the test.
         </p>
       </section>
 
@@ -95,8 +97,10 @@ export default function DocsPage() {
         <p className="text-base">
           A background worker sends each email with a throttle between rows and
           reports live per-recipient progress — sent, failed, and how many
-          remain. When the run finishes, you keep a saved record of exactly what
-          was sent and to whom, downloadable as a CSV.
+          remain. Press Stop sending at any time: at most the message already in
+          flight still goes out, and the rest are not sent. When the run ends,
+          you keep a saved record of exactly what was sent and to whom,
+          downloadable as a CSV.
         </p>
       </section>
 

@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Clock, Loader2 } from "lucide-react";
 
 import { getCampaignProgress, type ProgressData } from "@/lib/campaign/actions";
 import { Progress } from "@/components/ui/progress";
 import { CampaignSummaryLine } from "@/components/campaign/campaign-summary-line";
+import { StopCampaignButton } from "@/components/campaign/stop-campaign-button";
 
 /**
  * ProgressPanel (SEND-05) — the live-progress surface hosted on the campaign
@@ -18,7 +20,9 @@ import { CampaignSummaryLine } from "@/components/campaign/campaign-summary-line
  * Lifecycle:
  *  - Polls every POLL_INTERVAL_MS while status is non-terminal.
  *  - STOPS (the effect early-returns before scheduling, and the cleanup clears the
- *    interval) as soon as status is "completed" or "failed".
+ *    interval) as soon as status is "completed", "failed", or "stopped", and
+ *    refreshes the page so the server-rendered header and results catch up.
+ *  - Offers "Stop sending" while the send is still queued or running.
  *  - On a poll error it KEEPS the last-known counts and shows a muted, non-blocking
  *    "Couldn't refresh progress — retrying." line (Assumption U9) — it never blanks
  *    the UI or raises a destructive Alert; the poller self-heals on the next tick.
@@ -28,7 +32,7 @@ import { CampaignSummaryLine } from "@/components/campaign/campaign-summary-line
  */
 
 const POLL_INTERVAL_MS = 2000;
-const TERMINAL = new Set(["completed", "failed"]);
+const TERMINAL = new Set(["completed", "failed", "stopped"]);
 
 export function ProgressPanel({
   campaignId,
@@ -44,6 +48,13 @@ export function ProgressPanel({
   );
   const [status, setStatus] = useState(initialStatus);
   const [staleError, setStaleError] = useState(false);
+  const router = useRouter();
+
+  // Reaching a terminal status while polling: re-render the server page so the
+  // status badge, results table, and download button reflect the final state.
+  useEffect(() => {
+    if (TERMINAL.has(status) && status !== initialStatus) router.refresh();
+  }, [status, initialStatus, router]);
 
   useEffect(() => {
     // Stop polling once terminal — no interval is scheduled at all.
@@ -147,10 +158,13 @@ export function ProgressPanel({
           failed={failed}
         />
       ) : (
-        <p className="text-sm text-muted-foreground">
-          Live progress updates automatically. You can leave this page — the send
-          continues in the background.
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-sm text-muted-foreground">
+            Live progress updates automatically. You can leave this page — the send
+            continues in the background until it finishes or you stop it.
+          </p>
+          <StopCampaignButton campaignId={campaignId} />
+        </div>
       )}
 
       {/* Non-blocking poll-hiccup line; last-known counts stay on screen. */}

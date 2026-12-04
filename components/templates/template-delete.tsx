@@ -85,8 +85,7 @@ export function TemplateDelete({ id, subject }: { id: number; subject: string })
         <AlertDialogHeader>
           <AlertDialogTitle>Delete this template?</AlertDialogTitle>
           <AlertDialogDescription>
-            &lsquo;{subject}&rsquo; will be removed from this list. This can&apos;t
-            be undone.
+            &lsquo;{subject}&rsquo; will be deleted. This can&apos;t be undone.
           </AlertDialogDescription>
         </AlertDialogHeader>
 

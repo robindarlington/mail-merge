@@ -36,7 +36,7 @@ const features = [
   { icon: ShieldCheck, text: "Your own SMTP, verified before any send" },
   { icon: Sparkles, text: "Merge-field autocomplete for subject and body" },
   { icon: Eye, text: "Row-by-row preview with empty-value warnings" },
-  { icon: Send, text: "Whole-batch test-send to one address" },
+  { icon: Send, text: "Test-send to one address, with a Stop button" },
   { icon: CheckCircle2, text: "A confirmation gate before every live send" },
   {
     icon: Activity,

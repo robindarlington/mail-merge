@@ -19,7 +19,10 @@ export {
   templateIdSchema,
   chunkOffsetSchema,
   testAddressSchema,
+  testLimitSchema,
   TEST_SEND_DELAY_MS,
+  TEST_SEND_LIMIT_OPTIONS,
+  TEST_SEND_DEFAULT_LIMIT,
   TEST_SEND_CHUNK_SIZE,
 } from "./schema";
 

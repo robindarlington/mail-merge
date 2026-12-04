@@ -36,7 +36,9 @@ Built for two jobs:
 - Your own SMTP, verified with `transport.verify()` before any send.
 - Merge-field autocomplete for the subject and body.
 - Row-by-row preview with empty-value warnings.
-- Whole-batch test-send to a single address before you commit.
+- Test-send the first few rows (or the whole batch) to a single address before you commit, with a Stop button.
+- Stop a live send at any time.
+- All saved templates in one place, grouped by list.
 - A confirmation gate before every live send.
 - Live per-recipient progress and a downloadable record of the run.
 - A [CLI and MCP server](packages/cli/README.md) for agents and scripts.

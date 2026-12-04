@@ -89,7 +89,9 @@ export default async function CampaignDetailPage({
   const smtp = configRow ? toSmtpConfigDto(configRow) : null;
   const isActive = campaign.status === "queued" || campaign.status === "running";
   const canDownload =
-    campaign.status === "completed" || campaign.status === "failed";
+    campaign.status === "completed" ||
+    campaign.status === "failed" ||
+    campaign.status === "stopped";
 
   return (
     <div className="flex flex-col gap-6">
